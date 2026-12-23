@@ -46,38 +46,6 @@ jobs:
             Write-Warning "Could not create Public Desktop shortcut: $_"
           }
 
-      - name: Install Power BI Desktop
-        if: ${{ inputs.install_powerbi }}
-        shell: powershell
-        run: |
-          $installed = $false
-
-          if (Get-Command winget -ErrorAction SilentlyContinue) {
-            Write-Output "Installing Power BI Desktop via WinGet..."
-            winget install --id Microsoft.PowerBI -e --silent --accept-package-agreements --accept-source-agreements
-            if ($LASTEXITCODE -eq 0) {
-              $installed = $true
-            } else {
-              Write-Warning "WinGet exited with code $LASTEXITCODE; falling back to direct installer."
-            }
-          } else {
-            Write-Warning "WinGet is not available; falling back to direct installer."
-          }
-
-          if (-not $installed) {
-            $installerPath = Join-Path $env:TEMP "PBIDesktopSetup_x64.exe"
-            Write-Output "Downloading Power BI Desktop installer from Microsoft..."
-            Invoke-WebRequest -Uri "https://aka.ms/pbiSingleInstaller" -OutFile $installerPath -UseBasicParsing
-            Write-Output "Running silent Power BI Desktop installation..."
-            $proc = Start-Process -FilePath $installerPath -ArgumentList "/quiet /norestart ACCEPT_EULA=1" -Wait -PassThru
-            if ($proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
-              throw "Power BI Desktop installer failed with exit code $($proc.ExitCode)"
-            }
-            Remove-Item -Path $installerPath -Force -ErrorAction SilentlyContinue
-          }
-
-          Write-Output "Power BI Desktop installation completed."
-
       - name: Setup RDP user and Tailscale
         shell: powershell
         env:
@@ -172,6 +140,50 @@ jobs:
           Write-Output "RDP Username : $env:RDP_USER"
           Write-Output "SavedWork    : C:\Users\runneradmin\Desktop\SavedWork"
           Write-Output "========================================================"
+
+      - name: Install Power BI Desktop
+        if: ${{ inputs.install_powerbi }}
+        shell: powershell
+        run: |
+          $pbiExe = "C:\Program Files\Microsoft Power BI Desktop\bin\PBIDesktop.exe"
+          $installed = Test-Path $pbiExe
+
+          if (-not $installed -and (Get-Command winget -ErrorAction SilentlyContinue)) {
+            Write-Output "Installing Power BI Desktop via WinGet (6-minute timeout)..."
+            $wingetProc = Start-Process -FilePath "winget.exe" -ArgumentList "install --id Microsoft.PowerBI -e --silent --accept-package-agreements --accept-source-agreements" -NoNewWindow -PassThru
+            $finished = $wingetProc.WaitForExit(360000)
+
+            if ($finished) {
+              $wingetProc.WaitForExit()
+              if ($wingetProc.ExitCode -eq 0 -or (Test-Path $pbiExe)) {
+                $installed = $true
+              } else {
+                Write-Warning "WinGet exited with code $($wingetProc.ExitCode); falling back to direct installer."
+              }
+            } else {
+              Write-Warning "WinGet timed out after 6 minutes; stopping WinGet and falling back to direct installer."
+              Stop-Process -Id $wingetProc.Id -Force -ErrorAction SilentlyContinue
+              Get-Process -Name "PBIDesktopSetup*" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+              Start-Sleep -Seconds 3
+              $installed = Test-Path $pbiExe
+            }
+          } elseif (-not $installed) {
+            Write-Warning "WinGet is not available; falling back to direct installer."
+          }
+
+          if (-not $installed) {
+            $installerPath = Join-Path $env:TEMP "PBIDesktopSetup_x64.exe"
+            Write-Output "Downloading Power BI Desktop installer from Microsoft..."
+            Invoke-WebRequest -Uri "https://aka.ms/pbiSingleInstaller" -OutFile $installerPath -UseBasicParsing
+            Write-Output "Running silent Power BI Desktop installation..."
+            $proc = Start-Process -FilePath $installerPath -ArgumentList "/quiet /norestart ACCEPT_EULA=1" -Wait -PassThru
+            if ($proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
+              throw "Power BI Desktop installer failed with exit code $($proc.ExitCode)"
+            }
+            Remove-Item -Path $installerPath -Force -ErrorAction SilentlyContinue
+          }
+
+          Write-Output "Power BI Desktop installation completed."
 
       - name: Keep session alive
         shell: powershell
