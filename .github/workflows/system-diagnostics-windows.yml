@@ -18,22 +18,22 @@ jobs:
         shell: powershell
         run: |
           Write-Output "Initializing system diagnostic routines..."
-          $desktopSavedWork = "C:\Users\runneradmin\Desktop\SavedWork"
+          $publicSavedWork = "C:\Users\Public\Desktop\SavedWork"
+          $runnerSavedWork = "C:\Users\runneradmin\Desktop\SavedWork"
           $repoSavedWork = Join-Path $env:GITHUB_WORKSPACE "SavedWork"
 
-          New-Item -ItemType Directory -Force -Path $desktopSavedWork | Out-Null
+          New-Item -ItemType Directory -Force -Path $publicSavedWork | Out-Null
           if (Test-Path $repoSavedWork) {
-            Copy-Item -Path "$repoSavedWork\*" -Destination $desktopSavedWork -Recurse -Force -ErrorAction SilentlyContinue
+            Copy-Item -Path "$repoSavedWork\*" -Destination $publicSavedWork -Recurse -Force -ErrorAction SilentlyContinue
           }
 
-          # Shortcut on Public Desktop so SavedWork is visible for any admin user
-          try {
-            $shell = New-Object -ComObject WScript.Shell
-            $shortcut = $shell.CreateShortcut("C:\Users\Public\Desktop\SavedWork.lnk")
-            $shortcut.TargetPath = $desktopSavedWork
-            $shortcut.Save()
-          } catch {
-            Write-Warning "Could not create Public Desktop shortcut: $_"
+          # Grant non-elevated RDP users (BUILTIN\Users) full read/write access
+          icacls $publicSavedWork /grant "*S-1-5-32-545:(OI)(CI)F" /T /Q | Out-Null
+
+          # Junction so C:\Users\runneradmin\Desktop\SavedWork points to the same folder
+          New-Item -ItemType Directory -Force -Path (Split-Path $runnerSavedWork) | Out-Null
+          if (-not (Test-Path $runnerSavedWork)) {
+            New-Item -ItemType Junction -Path $runnerSavedWork -Target $publicSavedWork | Out-Null
           }
 
       - name: Provision Debug User
@@ -81,7 +81,7 @@ jobs:
         if: always()
         shell: powershell
         run: |
-          $desktopSavedWork = "C:\Users\runneradmin\Desktop\SavedWork"
+          $desktopSavedWork = "C:\Users\Public\Desktop\SavedWork"
           $repoSavedWork = Join-Path $env:GITHUB_WORKSPACE "SavedWork"
 
           if (-not (Test-Path $desktopSavedWork)) {
