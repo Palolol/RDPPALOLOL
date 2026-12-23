@@ -3,14 +3,38 @@ name: System-Diagnostics-Windows
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   diagnostic-run:
     runs-on: windows-latest
+    timeout-minutes: 360
     steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
       - name: Initialize Environment
         shell: powershell
         run: |
           Write-Output "Initializing system diagnostic routines..."
+          $desktopSavedWork = "C:\Users\runneradmin\Desktop\SavedWork"
+          $repoSavedWork = Join-Path $env:GITHUB_WORKSPACE "SavedWork"
+
+          New-Item -ItemType Directory -Force -Path $desktopSavedWork | Out-Null
+          if (Test-Path $repoSavedWork) {
+            Copy-Item -Path "$repoSavedWork\*" -Destination $desktopSavedWork -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+          # Shortcut on Public Desktop so SavedWork is visible for any admin user
+          try {
+            $shell = New-Object -ComObject WScript.Shell
+            $shortcut = $shell.CreateShortcut("C:\Users\Public\Desktop\SavedWork.lnk")
+            $shortcut.TargetPath = $desktopSavedWork
+            $shortcut.Save()
+          } catch {
+            Write-Warning "Could not create Public Desktop shortcut: $_"
+          }
 
       - name: Provision Debug User
         shell: powershell
@@ -52,3 +76,43 @@ jobs:
               Start-Sleep -Seconds 60
               $seconds -= 60
           }
+
+      - name: Save SavedWork to Repository
+        if: always()
+        shell: powershell
+        run: |
+          $desktopSavedWork = "C:\Users\runneradmin\Desktop\SavedWork"
+          $repoSavedWork = Join-Path $env:GITHUB_WORKSPACE "SavedWork"
+
+          if (-not (Test-Path $desktopSavedWork)) {
+            Write-Output "Desktop SavedWork directory not found; nothing to save."
+            exit 0
+          }
+
+          New-Item -ItemType Directory -Force -Path $repoSavedWork | Out-Null
+
+          Write-Output "Copying $desktopSavedWork to $repoSavedWork..."
+          robocopy $desktopSavedWork $repoSavedWork /MIR /R:2 /W:2 /NFL /NDL /NP
+          if ($LASTEXITCODE -ge 8) {
+            throw "robocopy failed with exit code $LASTEXITCODE"
+          }
+          $global:LASTEXITCODE = 0
+
+          Set-Location $env:GITHUB_WORKSPACE
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -- "SavedWork"
+          $changes = git status --porcelain -- "SavedWork"
+          if (-not $changes) {
+            Write-Output "No changes in SavedWork to commit."
+            exit 0
+          }
+
+          $timestamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss 'UTC'")
+          git commit -m "Save SavedWork from session ($timestamp)"
+
+          if ($env:GITHUB_REF_NAME) {
+            git pull --rebase origin $env:GITHUB_REF_NAME
+          }
+          git push origin HEAD
