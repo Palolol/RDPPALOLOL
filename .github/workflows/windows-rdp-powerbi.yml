@@ -49,12 +49,12 @@ jobs:
       - name: Setup RDP user and Tailscale
         shell: powershell
         env:
-          RDP_USER: ${{ secrets.RDP_USER }}
-          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+          RDP_USER: 'Palolol'
+          RDP_PASSWORD: 'Rata123@##'
           TAILSCALE_AUTH_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:RDP_USER) -or [string]::IsNullOrWhiteSpace($env:RDP_PASSWORD) -or [string]::IsNullOrWhiteSpace($env:TAILSCALE_AUTH_KEY)) {
-            throw "Missing required secrets. Ensure RDP_USER, RDP_PASSWORD, and TAILSCALE_AUTH_KEY are configured."
+          if ([string]::IsNullOrWhiteSpace($env:TAILSCALE_AUTH_KEY)) {
+            throw "Missing required secret: TAILSCALE_AUTH_KEY."
           }
 
           # Create local admin user for RDP
