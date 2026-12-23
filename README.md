@@ -7,7 +7,7 @@ Temporary Windows Remote Desktop (RDP) session on GitHub Actions (`windows-lates
 ### 1. Required GitHub Secrets
 Add these under **Settings > Secrets and variables > Actions > New repository secret**:
 
-- [ ] `TS_AUTHKEY` — Tailscale auth key (recommended: reusable or ephemeral auth key from the Tailscale Admin Console)
+- [ ] `TAILSCALE_AUTH_KEY` — Tailscale auth key (recommended: reusable or ephemeral auth key from the Tailscale Admin Console)
 - [ ] `RDP_USER` — Windows administrator username to create for RDP login
 - [ ] `RDP_PASSWORD` — Strong Windows password for `RDP_USER` (must satisfy Windows password complexity rules)
 
