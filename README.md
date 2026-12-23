@@ -19,7 +19,7 @@ Enable workflow write access under **Settings > Actions > General > Workflow per
 ## How to Use
 
 1. Optional: Place any starter `.pbix` or data files in the repository's `SavedWork/` folder before starting. They will be copied to `C:\Users\runneradmin\Desktop\SavedWork` (also accessible via the `SavedWork` shortcut on your Desktop).
-2. Go to **Actions > Windows RDP Power BI Session > Run workflow**.
+2. Go to **Actions > Windows RDP Power BI Session > Run workflow** (leave **Install Power BI Desktop** checked, or uncheck it for a plain Windows RDP session).
 3. Open the running job logs and look for the `Tailscale IP : 100.x.x.x` line in the **Setup RDP user and Tailscale** step.
 4. On your Mac, make sure Tailscale is connected, then open **Windows App** (formerly Microsoft Remote Desktop) and connect to `100.x.x.x` using `RDP_USER` and `RDP_PASSWORD`.
 5. Save your work inside `C:\Users\runneradmin\Desktop\SavedWork`.
