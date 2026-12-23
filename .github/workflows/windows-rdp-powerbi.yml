@@ -1,0 +1,220 @@
+name: Windows RDP Power BI Session
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows-rdp:
+    runs-on: windows-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare SavedWork folder
+        shell: powershell
+        run: |
+          $desktopSavedWork = "C:\Users\runneradmin\Desktop\SavedWork"
+          $repoSavedWork = Join-Path $env:GITHUB_WORKSPACE "SavedWork"
+
+          New-Item -ItemType Directory -Force -Path $desktopSavedWork | Out-Null
+
+          if (Test-Path $repoSavedWork) {
+            Write-Output "Copying existing files from $repoSavedWork to $desktopSavedWork..."
+            Copy-Item -Path "$repoSavedWork\*" -Destination $desktopSavedWork -Recurse -Force -ErrorAction SilentlyContinue
+          } else {
+            Write-Output "No existing SavedWork folder in repository; created empty $desktopSavedWork."
+          }
+
+          # Create a Public Desktop shortcut so the folder is also immediately visible on the RDP user's Desktop
+          try {
+            $shell = New-Object -ComObject WScript.Shell
+            $shortcut = $shell.CreateShortcut("C:\Users\Public\Desktop\SavedWork.lnk")
+            $shortcut.TargetPath = $desktopSavedWork
+            $shortcut.Save()
+          } catch {
+            Write-Warning "Could not create Public Desktop shortcut: $_"
+          }
+
+      - name: Install Power BI Desktop
+        shell: powershell
+        run: |
+          $installed = $false
+
+          if (Get-Command winget -ErrorAction SilentlyContinue) {
+            Write-Output "Installing Power BI Desktop via WinGet..."
+            winget install --id Microsoft.PowerBI -e --silent --accept-package-agreements --accept-source-agreements
+            if ($LASTEXITCODE -eq 0) {
+              $installed = $true
+            } else {
+              Write-Warning "WinGet exited with code $LASTEXITCODE; falling back to direct installer."
+            }
+          } else {
+            Write-Warning "WinGet is not available; falling back to direct installer."
+          }
+
+          if (-not $installed) {
+            $installerPath = Join-Path $env:TEMP "PBIDesktopSetup_x64.exe"
+            Write-Output "Downloading Power BI Desktop installer from Microsoft..."
+            Invoke-WebRequest -Uri "https://aka.ms/pbiSingleInstaller" -OutFile $installerPath -UseBasicParsing
+            Write-Output "Running silent Power BI Desktop installation..."
+            $proc = Start-Process -FilePath $installerPath -ArgumentList "/quiet /norestart ACCEPT_EULA=1" -Wait -PassThru
+            if ($proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
+              throw "Power BI Desktop installer failed with exit code $($proc.ExitCode)"
+            }
+            Remove-Item -Path $installerPath -Force -ErrorAction SilentlyContinue
+          }
+
+          Write-Output "Power BI Desktop installation completed."
+
+      - name: Setup RDP user and Tailscale
+        shell: powershell
+        env:
+          RDP_USER: ${{ secrets.RDP_USER }}
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:RDP_USER) -or [string]::IsNullOrWhiteSpace($env:RDP_PASSWORD) -or [string]::IsNullOrWhiteSpace($env:TS_AUTHKEY)) {
+            throw "Missing required secrets. Ensure RDP_USER, RDP_PASSWORD, and TS_AUTHKEY are configured."
+          }
+
+          # Create local admin user for RDP
+          $securePassword = ConvertTo-SecureString $env:RDP_PASSWORD -AsPlainText -Force
+          $existingUser = Get-LocalUser -Name $env:RDP_USER -ErrorAction SilentlyContinue
+          if ($existingUser) {
+            Set-LocalUser -Name $env:RDP_USER -Password $securePassword
+          } else {
+            New-LocalUser -Name $env:RDP_USER -Password $securePassword -FullName $env:RDP_USER -Description "RDP Admin User" -PasswordNeverExpires
+          }
+
+          $isAdmin = Get-LocalGroupMember -Group "Administrators" -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "*\$($env:RDP_USER)" }
+          if (-not $isAdmin) {
+            Add-LocalGroupMember -Group "Administrators" -Member $env:RDP_USER
+          }
+
+          # Enable Windows Remote Desktop and firewall rules
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 1
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+
+          # Install Tailscale
+          $tailscaleExe = "C:\Program Files\Tailscale\tailscale.exe"
+          if (-not (Test-Path $tailscaleExe)) {
+            if (Get-Command winget -ErrorAction SilentlyContinue) {
+              winget install --id Tailscale.Tailscale -e --silent --accept-package-agreements --accept-source-agreements
+            }
+          }
+
+          if (-not (Test-Path $tailscaleExe)) {
+            $tsUrl = "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
+            try {
+              $page = Invoke-WebRequest -Uri "https://pkgs.tailscale.com/stable/" -UseBasicParsing
+              if ($page.Content -match 'tailscale-setup-[0-9.]+-amd64\.msi') {
+                $tsUrl = "https://pkgs.tailscale.com/stable/$($Matches[0])"
+              }
+            } catch {
+              Write-Warning "Could not query latest Tailscale MSI; using fallback URL."
+            }
+
+            $tsMsi = Join-Path $env:TEMP "tailscale-setup.msi"
+            Invoke-WebRequest -Uri $tsUrl -OutFile $tsMsi -UseBasicParsing
+            Start-Process -FilePath "msiexec.exe" -ArgumentList "/i `"$tsMsi`" /qn /norestart" -Wait
+            Remove-Item -Path $tsMsi -Force -ErrorAction SilentlyContinue
+          }
+
+          if (-not (Test-Path $tailscaleExe)) {
+            throw "Tailscale installation failed: $tailscaleExe not found."
+          }
+
+          # Ensure Tailscale service is running
+          $svc = Get-Service -Name "Tailscale" -ErrorAction SilentlyContinue
+          if ($svc -and $svc.Status -ne "Running") {
+            Start-Service -Name "Tailscale"
+            Start-Sleep -Seconds 3
+          }
+
+          # Authenticate Tailscale
+          $hostname = "gh-powerbi-$($env:GITHUB_RUN_ID)"
+          & $tailscaleExe up --authkey="$env:TS_AUTHKEY" --hostname="$hostname" --accept-routes --unattended
+          if ($LASTEXITCODE -ne 0) {
+            throw "tailscale up failed with exit code $LASTEXITCODE"
+          }
+
+          # Wait for and print the 100.x.x.x Tailscale IPv4 address
+          $tsIp = $null
+          for ($i = 0; $i -lt 15; $i++) {
+            $candidate = (& $tailscaleExe ip -4 2>$null | Select-Object -First 1)
+            if ($candidate -and $candidate.Trim() -match '^100\.') {
+              $tsIp = $candidate.Trim()
+              break
+            }
+            Start-Sleep -Seconds 2
+          }
+
+          if (-not $tsIp) {
+            throw "Failed to retrieve Tailscale 100.x.x.x IPv4 address."
+          }
+
+          Write-Output "========================================================"
+          Write-Output "RDP Session Ready!"
+          Write-Output "Tailscale IP : $tsIp"
+          Write-Output "RDP Username : $env:RDP_USER"
+          Write-Output "SavedWork    : C:\Users\runneradmin\Desktop\SavedWork"
+          Write-Output "========================================================"
+
+      - name: Keep session alive
+        shell: powershell
+        run: |
+          Write-Output "Keeping Windows RDP session alive. Cancel this workflow run when finished to save SavedWork and shut down."
+          $minutes = 0
+          while ($true) {
+            Write-Output "Session active (elapsed: $minutes min). Save files in C:\Users\runneradmin\Desktop\SavedWork."
+            Start-Sleep -Seconds 60
+            $minutes++
+          }
+
+      - name: Sync SavedWork back to repository
+        if: always()
+        shell: powershell
+        run: |
+          $desktopSavedWork = "C:\Users\runneradmin\Desktop\SavedWork"
+          $repoSavedWork = Join-Path $env:GITHUB_WORKSPACE "SavedWork"
+
+          if (-not (Test-Path $desktopSavedWork)) {
+            Write-Output "Desktop SavedWork directory not found; nothing to sync."
+            exit 0
+          }
+
+          New-Item -ItemType Directory -Force -Path $repoSavedWork | Out-Null
+
+          Write-Output "Syncing $desktopSavedWork back to $repoSavedWork..."
+          robocopy $desktopSavedWork $repoSavedWork /MIR /R:2 /W:2 /NFL /NDL /NP
+          if ($LASTEXITCODE -ge 8) {
+            throw "robocopy failed with exit code $LASTEXITCODE"
+          }
+          $global:LASTEXITCODE = 0
+
+          Set-Location $env:GITHUB_WORKSPACE
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -- "SavedWork"
+          $changes = git status --porcelain -- "SavedWork"
+          if (-not $changes) {
+            Write-Output "No changes in SavedWork to commit."
+            exit 0
+          }
+
+          $timestamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss 'UTC'")
+          git commit -m "Sync SavedWork from Windows RDP session ($timestamp)"
+
+          if ($env:GITHUB_REF_NAME) {
+            git pull --rebase origin $env:GITHUB_REF_NAME
+            git push origin "HEAD:$($env:GITHUB_REF_NAME)"
+          } else {
+            git push origin HEAD
+          }
